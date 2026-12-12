@@ -1434,19 +1434,41 @@ def sonarr_set_episode_monitoring(
 
 
 @mcp.tool()
-def sonarr_delete_episode_file(episode_file_id: int) -> str:
+def sonarr_delete_episode_file(episode_file_id: int, keep_monitored: bool = True) -> str:
     """Delete a downloaded episode file, marking it as missing in Sonarr.
     This allows Sonarr to re-search and download a new version.
 
+    Sonarr's "Unmonitor Deleted Episodes" setting unmonitors an episode whose
+    file is deleted, and Sonarr never searches for unmonitored episodes. With
+    keep_monitored=True (the default) episodes that were monitored before the
+    delete are monitored again right after it, so a replacement can be found.
+    Use keep_monitored=False only when the user wants the episode gone for good.
+
     Args:
         episode_file_id: Episode file ID (use sonarr_list_episode_files to find it).
+        keep_monitored: Keep the file's episodes monitored after the delete (default True).
     """
     if episode_file_id <= 0:
         return "Invalid episode_file_id."
+    was_monitored: list = []
+    if keep_monitored:
+        eps = _sonarr("/episode", params={"episodeFileId": episode_file_id})
+        if isinstance(eps, list):
+            was_monitored = [e["id"] for e in eps if e.get("monitored") and e.get("id")]
     result = _sonarr(f"/episodefile/{episode_file_id}", method="DELETE")
     if isinstance(result, str):
         return f"❌ Failed to delete episode file: {result}"
-    return f"✅ Deleted episode file (id: {episode_file_id}). Episode is now marked as missing."
+    out = f"✅ Deleted episode file (id: {episode_file_id}). Episode is now marked as missing."
+    if was_monitored:
+        kept = _sonarr("/episode/monitor", method="PUT", json={"episodeIds": was_monitored, "monitored": True})
+        if isinstance(kept, str):
+            out += (f"\n⚠ Sonarr may have unmonitored the episode(s) and re-monitoring failed: {kept}. "
+                    f"Run sonarr_set_episode_monitoring(monitored=True, episode_ids=\"{','.join(map(str, was_monitored))}\").")
+        else:
+            out += " Kept it monitored so Sonarr will search for a replacement."
+    elif not keep_monitored:
+        out += " (keep_monitored=False: Sonarr may unmonitor it, and then it will not be re-downloaded.)"
+    return out
 
 
 @mcp.tool()
@@ -1912,12 +1934,19 @@ def radarr_delete_queue_item(queue_id: int, blocklist: bool = True) -> str:
 
 
 @mcp.tool()
-def radarr_delete_movie_file(movie_id: int) -> str:
+def radarr_delete_movie_file(movie_id: int, keep_monitored: bool = True) -> str:
     """Delete the downloaded file for a movie, marking it as missing in Radarr.
     This allows Radarr to re-search and download a new version.
 
+    Radarr's "Unmonitor Deleted Movies" setting unmonitors a movie whose file
+    is deleted, and Radarr never searches for unmonitored movies. With
+    keep_monitored=True (the default) a movie that was monitored before the
+    delete is monitored again right after it, so a replacement can be found.
+    Use keep_monitored=False only when the user wants the movie gone for good.
+
     Args:
         movie_id: Radarr movie ID (use radarr_list_movies or radarr_get_movie to find it).
+        keep_monitored: Keep the movie monitored after the delete (default True).
     """
     if movie_id <= 0:
         return "Invalid movie_id."
@@ -1931,7 +1960,17 @@ def radarr_delete_movie_file(movie_id: int) -> str:
     result = _radarr(f"/moviefile/{fid}", method="DELETE")
     if isinstance(result, str):
         return f"❌ Failed to delete movie file: {result}"
-    return f"✅ Deleted file for '{movie.get('title', '?')}' (file id: {fid}). Movie is now marked as missing."
+    out = f"✅ Deleted file for '{movie.get('title', '?')}' (file id: {fid}). Movie is now marked as missing."
+    if keep_monitored and movie.get("monitored"):
+        kept = _radarr("/movie/editor", method="PUT", json={"movieIds": [movie_id], "monitored": True})
+        if isinstance(kept, str):
+            out += (f"\n⚠ Radarr may have unmonitored the movie and re-monitoring failed: {kept}. "
+                    f"Run radarr_update_movie({movie_id}, monitored=1).")
+        else:
+            out += " Kept it monitored so Radarr will search for a replacement."
+    elif not keep_monitored:
+        out += " (keep_monitored=False: Radarr may unmonitor it, and then it will not be re-downloaded.)"
+    return out
 
 
 @mcp.tool()
