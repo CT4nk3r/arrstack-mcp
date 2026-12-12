@@ -179,7 +179,10 @@ _BASE_INSTRUCTIONS = (
     "Homelab media stack tools for Sonarr (TV), Radarr (Movies), Lidarr (Music), "
     "Prowlarr (Indexers), qBittorrent, RDTClient and SABnzbd (Downloads), Jellyfin (Streaming), "
     "Seerr (Media requests), Bookshelf (Books), RomM (ROM library), and GameVault (PC game library). "
-    "Use these tools to search, add, and manage media and game libraries."
+    "Use these tools to search, add, and manage media and game libraries. "
+    "If TV episodes stay missing even after a search, check sonarr_list_episodes(only=\"unmonitored\"): "
+    "Sonarr never searches for unmonitored episodes. Re-monitor with sonarr_set_episode_monitoring "
+    "only those the user wants; episodes unmonitored after their file was deleted are usually intentional cleanup."
 )
 
 # Opt-in workflow guidance appended to the server instructions with
@@ -867,9 +870,12 @@ def sonarr_list_series() -> str:
         profile_name = profiles.get(s.get("qualityProfileId"), "?")
         tags = ", ".join(tag_labels.get(tid, str(tid)) for tid in s.get("tags", []))
         tags_str = f" [tags: {tags}]" if tags else ""
+        off = [x.get("seasonNumber") for x in s.get("seasons", [])
+               if x.get("seasonNumber", 0) > 0 and not x.get("monitored")]
+        off_str = f" [unmonitored seasons: {', '.join(map(str, off))}]" if off else ""
         lines.append(
             f"{icon} [id:{s['id']}] {s['title']} ({s.get('year', '?')}) — "
-            f"{have}/{total} episodes, {size_gb:.1f} GB [profile: {profile_name}]{tags_str}"
+            f"{have}/{total} episodes, {size_gb:.1f} GB [profile: {profile_name}]{tags_str}{off_str}"
         )
     return "\n".join(lines) or "No series found."
 
@@ -907,6 +913,33 @@ def sonarr_get_series(series_id: int) -> str:
         f"Path: {s.get('path', '?')}",
         f"Overview: {(s.get('overview') or 'N/A')[:300]}",
     ]
+    episodes = _sonarr("/episode", params={"seriesId": series_id})
+    if isinstance(episodes, list):
+        lines.append("Seasons (monitored flag; episodes monitored/total, files):")
+        empty_run: list = []  # consecutive unmonitored seasons with no files, collapsed to one line
+
+        def flush():
+            if empty_run:
+                first, last = empty_run[0][0], empty_run[-1][0]
+                label = f"S{first:02d}" if first == last else f"S{first:02d}–S{last:02d}"
+                total = sum(c for _, c in empty_run)
+                lines.append(f"  ⏸️ {label}: unmonitored, 0/{total} monitored, 0 files")
+                empty_run.clear()
+
+        for season in sorted(s.get("seasons", []), key=lambda x: x.get("seasonNumber", 0)):
+            n = season.get("seasonNumber", 0)
+            eps = [e for e in episodes if e.get("seasonNumber") == n]
+            mon = sum(1 for e in eps if e.get("monitored"))
+            files = sum(1 for e in eps if e.get("hasFile"))
+            if n > 0 and not season.get("monitored") and mon == 0 and files == 0:
+                empty_run.append((n, len(eps)))
+                continue
+            flush()
+            flag = "👁" if season.get("monitored") else "⏸️"
+            label = "Specials" if n == 0 else f"S{n:02d}"
+            lines.append(f"  {flag} {label}: {mon}/{len(eps)} monitored, {files} files")
+        flush()
+        lines.extend(_unmonitored_notes(series_id, episodes))
     return "\n".join(lines)
 
 
@@ -1189,6 +1222,217 @@ def sonarr_list_episode_files(series_id: int, season: int = -1) -> str:
     return "\n".join(lines) or "No episode files found."
 
 
+def _episode_has_aired(ep: dict) -> bool:
+    aired = ep.get("airDateUtc")
+    if not aired:
+        return False
+    try:
+        return datetime.fromisoformat(aired.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
+    except ValueError:
+        return False
+
+
+def _episode_code(ep: dict) -> str:
+    return f"S{ep.get('seasonNumber', 0):02d}E{ep.get('episodeNumber', 0):02d}"
+
+
+def _unmonitored_missing(episodes: list) -> list:
+    """Aired, non-special episodes with no file that Sonarr will never search for."""
+    return [e for e in episodes
+            if not e.get("monitored") and not e.get("hasFile")
+            and e.get("seasonNumber", 0) > 0 and _episode_has_aired(e)]
+
+
+def _deleted_episode_ids(series_id: int) -> set:
+    """Episode ids whose file was deleted at some point (Sonarr unmonitors those itself
+    when "Unmonitor Deleted Episodes" is on, and cleanup tools like Janitorr delete files)."""
+    history = _sonarr("/history/series", params={"seriesId": series_id})
+    if isinstance(history, str):
+        return set()
+    return {h.get("episodeId") for h in history if h.get("eventType") == "episodeFileDeleted"}
+
+
+def _split_unmonitored_gaps(series_id: int, episodes: list) -> tuple[list, list, list]:
+    """(suspicious, skipped_seasons, deleted) for unmonitored aired episodes with no file.
+
+    suspicious: never downloaded, in a season where other episodes ARE monitored —
+        the pattern an accidental per-episode unmonitor leaves.
+    skipped_seasons: never downloaded, in a season with nothing monitored — usually
+        how the series was added (e.g. "future episodes only").
+    deleted: had a file that was deleted; Sonarr unmonitors those, so usually cleanup.
+    """
+    gaps = _unmonitored_missing(episodes)
+    if not gaps:
+        return [], [], []
+    deleted_ids = _deleted_episode_ids(series_id)
+    monitored_seasons = {e.get("seasonNumber") for e in episodes if e.get("monitored")}
+    deleted = [e for e in gaps if e.get("id") in deleted_ids]
+    never = [e for e in gaps if e.get("id") not in deleted_ids]
+    suspicious = [e for e in never if e.get("seasonNumber") in monitored_seasons]
+    skipped = [e for e in never if e.get("seasonNumber") not in monitored_seasons]
+    return suspicious, skipped, deleted
+
+
+def _codes(episodes: list, limit: int = 10) -> str:
+    return ", ".join(_episode_code(e) for e in episodes[:limit]) + (" …" if len(episodes) > limit else "")
+
+
+def _unmonitored_notes(series_id: int, episodes: list | None = None) -> list:
+    """Warning/info lines about unmonitored missing episodes, or [] if there are none."""
+    if episodes is None:
+        episodes = _sonarr("/episode", params={"seriesId": series_id})
+        if isinstance(episodes, str):
+            return []
+    suspicious, skipped, deleted = _split_unmonitored_gaps(series_id, episodes)
+    notes = []
+    if suspicious:
+        notes.append(f"⚠ {len(suspicious)} aired episode(s) are UNMONITORED inside otherwise monitored seasons and "
+                     f"were never downloaded, so Sonarr will not search for them: {_codes(suspicious)}. This looks "
+                     "like an accidental unmonitor. If the user wants them, monitor them with "
+                     "sonarr_set_episode_monitoring(monitored=True), then run sonarr_search_missing.")
+    if skipped:
+        seasons = sorted({e.get("seasonNumber") for e in skipped})
+        runs: list[list[int]] = []
+        for n in seasons:
+            if runs and n == runs[-1][1] + 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        season_text = ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+        notes.append(f"ℹ Season(s) {season_text} are entirely unmonitored and were never downloaded "
+                     f"({len(skipped)} aired episodes). Usually the series was added to follow new episodes "
+                     "only; monitor them with sonarr_set_episode_monitoring(series_id=..., season=N) if wanted.")
+    if deleted:
+        notes.append(f"ℹ {len(deleted)} unmonitored episode(s) had their files deleted earlier ({_codes(deleted)}). "
+                     "Sonarr unmonitors deleted episodes, so this is usually intentional cleanup "
+                     "(e.g. watched and removed); only re-monitor them if the user asks.")
+    return notes
+
+
+@mcp.tool()
+def sonarr_list_episodes(series_id: int, season: int = -1, only: str = "all") -> str:
+    """List a series' episodes with their monitored state, file status, and episode IDs.
+
+    Use this when episodes are missing and searches don't find them: Sonarr
+    never searches for or grabs an UNMONITORED episode, even when the series
+    itself is monitored. Episodes can be unmonitored one by one (e.g. by
+    clicking the bookmark icon in Sonarr's UI by accident).
+
+    Args:
+        series_id: Sonarr series ID (use sonarr_list_series to find it).
+        season: Only show this season number (-1 for all seasons).
+        only: "all", "unmonitored" (unmonitored episodes only), or "missing"
+            (aired episodes with no file, monitored or not).
+    """
+    if series_id <= 0:
+        return "Invalid series_id."
+    if only not in ("all", "unmonitored", "missing"):
+        return 'Invalid only. Use "all", "unmonitored" or "missing".'
+    data = _sonarr("/episode", params={"seriesId": series_id})
+    if isinstance(data, str):
+        return data
+    scoped = [e for e in data if season < 0 or e.get("seasonNumber") == season]
+    episodes = scoped
+    if only == "unmonitored":
+        episodes = [e for e in episodes if not e.get("monitored")]
+    elif only == "missing":
+        episodes = [e for e in episodes if not e.get("hasFile") and _episode_has_aired(e)]
+    deleted = _deleted_episode_ids(series_id) if _unmonitored_missing(episodes) else set()
+    lines = []
+    for e in sorted(episodes, key=lambda x: (x.get("seasonNumber", 0), x.get("episodeNumber", 0))):
+        mon = "👁 monitored" if e.get("monitored") else "⏸️ UNMONITORED"
+        if e.get("hasFile"):
+            status = "✅ have file"
+        elif _episode_has_aired(e):
+            status = "❌ missing"
+            if not e.get("monitored"):
+                status += " (file deleted earlier)" if e.get("id") in deleted else " (never downloaded)"
+        else:
+            status = "📅 not aired"
+        air = (e.get("airDate") or "no air date")
+        lines.append(f"• [episodeId: {e.get('id', '?')}] {_episode_code(e)} {e.get('title') or '?'} "
+                     f"({air}) — {mon}, {status}")
+    if not lines:
+        return "No matching episodes."
+    notes = _unmonitored_notes(series_id, scoped)
+    if notes:
+        lines.append("")
+        lines.extend(notes)
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def sonarr_set_episode_monitoring(
+    monitored: bool,
+    episode_ids: str = "",
+    series_id: int = 0,
+    season: int = -1,
+) -> str:
+    """Monitor or unmonitor individual episodes, or a whole season, in Sonarr.
+
+    Sonarr only searches for monitored episodes. Give either episode_ids
+    (from sonarr_list_episodes), or series_id with a season to change the
+    whole season (its season flag and every episode in it). series_id with
+    season=-1 changes every regular season (specials, season 0, are left
+    alone unless asked for with season=0). The series' own monitored flag is
+    not changed here; use sonarr_update_series for that. After monitoring
+    missing episodes, run sonarr_search_missing to fetch them.
+
+    Args:
+        monitored: True to monitor, False to unmonitor.
+        episode_ids: Comma-separated episode IDs, e.g. "1201,1202".
+        series_id: Sonarr series ID, used when episode_ids is blank.
+        season: Season number with series_id (-1 for all regular seasons).
+    """
+    ids: list[int] = []
+    series = None
+    if episode_ids.strip():
+        try:
+            ids = sorted({int(x) for x in episode_ids.split(",") if x.strip()})
+        except ValueError:
+            return "Invalid episode_ids. Use comma-separated numbers, e.g. \"1201,1202\"."
+        if not ids or min(ids) <= 0:
+            return "Invalid episode_ids."
+    elif series_id > 0:
+        series = _sonarr(f"/series/{series_id}")
+        if isinstance(series, str):
+            return series
+        episodes = _sonarr("/episode", params={"seriesId": series_id})
+        if isinstance(episodes, str):
+            return episodes
+        wanted = (lambda n: n == season) if season >= 0 else (lambda n: n > 0)
+        ids = [e["id"] for e in episodes if wanted(e.get("seasonNumber", 0))]
+        if not ids:
+            return f"No episodes found for series {series_id}" + (f" season {season}." if season >= 0 else ".")
+        seasons_changed = False
+        for s in series.get("seasons", []):
+            if wanted(s.get("seasonNumber", 0)) and s.get("monitored") != monitored:
+                s["monitored"] = monitored
+                seasons_changed = True
+        if seasons_changed:
+            updated = _sonarr(f"/series/{series_id}", method="PUT", json=series)
+            if isinstance(updated, str):
+                return f"❌ Failed to update season monitoring: {updated}"
+    else:
+        return "Give episode_ids, or a series_id (with an optional season)."
+
+    result = _sonarr("/episode/monitor", method="PUT", json={"episodeIds": ids, "monitored": monitored})
+    if isinstance(result, str):
+        return f"❌ Failed to update episode monitoring: {result}"
+    state = "monitored" if monitored else "unmonitored"
+    scope = (f"season {season}" if season >= 0 else "all regular seasons") if series is not None else "episode(s)"
+    out = f"✅ {len(ids)} episode(s) now {state} ({scope})."
+    if monitored:
+        if series is None and isinstance(result, list) and result:
+            series = _sonarr(f"/series/{result[0].get('seriesId', 0)}")
+        if isinstance(series, dict) and not series.get("monitored"):
+            out += (f"\n⚠ The series '{series.get('title', '?')}' itself is unmonitored, so nothing will be "
+                    "searched. Monitor it with sonarr_update_series(monitored=1).")
+        else:
+            out += " Run sonarr_search_missing to search for any that are missing."
+    return out
+
+
 @mcp.tool()
 def sonarr_delete_episode_file(episode_file_id: int) -> str:
     """Delete a downloaded episode file, marking it as missing in Sonarr.
@@ -1249,7 +1493,12 @@ def sonarr_search_missing(series_id: int = 0) -> str:
         result = _sonarr("/command", method="POST", json={"name": "MissingEpisodeSearch"})
     if isinstance(result, dict):
         scope = f"series {series_id}" if series_id else "all missing episodes"
-        return f"🔍 Search triggered for {scope}."
+        out = f"🔍 Search triggered for {scope} (monitored episodes only)."
+        if series_id:
+            notes = _unmonitored_notes(series_id)
+            if notes:
+                out += "\n" + "\n".join(notes)
+        return out
     return str(result)
 
 
