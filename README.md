@@ -349,13 +349,15 @@ when an enabled service is broken. Add `--json` for scripts. In Docker:
 | Tool | Description |
 |------|-------------|
 | `sonarr_list_series` | List all series with episode counts and disk usage |
-| `sonarr_get_series` | Get detailed info about a specific series |
+| `sonarr_get_series` | Get detailed info about a series, incl. per-season monitoring and unmonitored-missing warnings |
 | `sonarr_search` | Search for new shows to add |
 | `sonarr_add_series` | Add a show by TVDB ID |
 | `sonarr_upcoming` | Show upcoming episodes |
 | `sonarr_queue` | Show current download queue |
 | `sonarr_delete_queue_item` | Remove an item from the queue (optionally blocklist) |
 | `sonarr_list_episode_files` | List downloaded episode files with their file IDs |
+| `sonarr_list_episodes` | List episodes with monitored state and file status (`only=unmonitored` / `missing`) |
+| `sonarr_set_episode_monitoring` | Monitor/unmonitor individual episodes or a whole season |
 | `sonarr_delete_episode_file` | Delete an episode file so it can be re-downloaded |
 | `sonarr_delete_series` | Remove a series, keeping its files unless `delete_files=True`; optional import list exclusion |
 | `sonarr_search_missing` | Search missing episodes for one series or all |
