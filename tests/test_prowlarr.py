@@ -148,5 +148,37 @@ class ProwlarrIndexerStatsTests(unittest.TestCase):
         self.assertEqual(out, "Prowlarr is not configured.")
 
 
+class ProwlarrSearchFairnessTests(unittest.TestCase):
+    @patch("arrstack_mcp.server._prowlarr")
+    def test_search_interleaves_indexers_so_ncore_is_not_dropped(self, prowlarr):
+        data = [
+            {"title": f"1337x result {i}", "indexer": "1337x", "size": 1000, "seeders": 1}
+            for i in range(30)
+        ] + [
+            {"title": f"nCore result {i}", "indexer": "nCore", "size": 1000, "seeders": 2}
+            for i in range(10)
+        ]
+        prowlarr.return_value = data
+
+        out = server.prowlarr_search("Dune")
+
+        self.assertIn("nCore result 0", out)
+        self.assertEqual(len(server._prowlarr_search_cache), 25)
+        self.assertTrue(any(r["indexer"] == "nCore" for r in server._prowlarr_search_cache))
+
+    @patch("arrstack_mcp.server._prowlarr")
+    def test_single_indexer_search_returns_its_top_results(self, prowlarr):
+        data = [
+            {"title": f"nCore result {i}", "indexer": "nCore", "size": 1000, "seeders": 2}
+            for i in range(30)
+        ]
+        prowlarr.return_value = data
+
+        out = server.prowlarr_search("Dune", "6")
+
+        self.assertIn("nCore result 24", out)
+        self.assertEqual(len(server._prowlarr_search_cache), 25)
+
+
 if __name__ == "__main__":
     unittest.main()

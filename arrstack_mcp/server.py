@@ -2206,6 +2206,32 @@ def prowlarr_test_all_indexers() -> str:
 
 
 _prowlarr_search_cache: list = []
+PROWLARR_SEARCH_LIMIT = 25
+
+
+def _pick_prowlarr_results(data: list, limit: int = PROWLARR_SEARCH_LIMIT) -> list:
+    """Pick up to `limit` results, fairly interleaving all indexers.
+
+    Prowlarr returns results grouped by indexer (and in indexer order), so
+    simply taking the first N hides indexers that sort last (for example nCore
+    behind Nyaa/1337x/TPB/YTS). Round-robin by indexer keeps every source
+    represented while preserving each indexer's own result order.
+    """
+    groups: dict[str, list] = {}
+    for item in data:
+        groups.setdefault(item.get("indexer") or "", []).append(item)
+    picked = []
+    while len(picked) < limit:
+        progressed = False
+        for bucket in groups.values():
+            if bucket:
+                picked.append(bucket.pop(0))
+                progressed = True
+                if len(picked) >= limit:
+                    break
+        if not progressed:
+            break
+    return picked
 
 
 @mcp.tool()
@@ -2225,9 +2251,9 @@ def prowlarr_search(query: str, indexer_ids: str = "") -> str:
     data = _prowlarr("/search", params=params)
     if isinstance(data, str):
         return data
-    _prowlarr_search_cache = data[:25]
+    _prowlarr_search_cache = _pick_prowlarr_results(data)
     lines = []
-    for i, r in enumerate(data[:25]):
+    for i, r in enumerate(_prowlarr_search_cache):
         title = r.get("title", "?")
         size_gb = r.get("size", 0) / 1e9
         seeders = r.get("seeders", "?")
