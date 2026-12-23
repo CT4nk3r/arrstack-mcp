@@ -192,7 +192,7 @@ async def _bitmagnet_execute_graphql(query: str, variables: Dict[str, Any]) -> D
         raise ValueError("Bitmagnet is not configured. Set BITMAGNET_GRAPHQL_URL or BITMAGNET_URL.")
 
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(
             url,
             json={"query": query, "variables": variables},
