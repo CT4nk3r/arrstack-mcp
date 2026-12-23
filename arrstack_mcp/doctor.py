@@ -202,9 +202,36 @@ def _probe_seerr(service, values, client):
     return version, ""
 
 
+def _probe_kapowarr(service, values, client):
+    url = values[service.url.env]
+    response = _request(client, "GET", f"{url}/api/system/about",
+                        params={"api_key": values["KAPOWARR_API_KEY"]})
+    _expect_ok(response, service, f"KAPOWARR_API_KEY ({service.key_help})")
+    data = _json(response, service.name)
+    if not isinstance(data, dict):
+        raise ProbeFailed(f"unexpected status response from {service.name}")
+    if data.get("error"):
+        raise ProbeFailed(f"API key rejected: check KAPOWARR_API_KEY ({service.key_help})")
+    result = data.get("result")
+    if not isinstance(result, dict) or "version" not in result:
+        raise ProbeFailed(f"this URL does not look like {service.name}: check {service.url.env}")
+    return str(result.get("version") or ""), ""
+
+
+def _probe_kaizoku(service, values, client):
+    url = values[service.url.env]
+    response = _request(client, "GET", f"{url}/api/trpc/manga.activity")
+    _expect_ok(response, service, service.key_help)
+    data = _json(response, service.name)
+    if not isinstance(data, dict) or "result" not in data:
+        raise ProbeFailed(f"this URL does not look like {service.name}: check {service.url.env}")
+    return "", "no authentication (keep it on a private network)"
+
+
 PROBES: dict[str, Callable] = {
     "sonarr": _probe_arr, "radarr": _probe_arr, "lidarr": _probe_arr, "prowlarr": _probe_arr,
-    "bookshelf": _probe_arr, "qbittorrent": _probe_qbt_like, "rdtclient": _probe_qbt_like,
+    "bookshelf": _probe_arr, "kapowarr": _probe_kapowarr, "kaizoku": _probe_kaizoku,
+    "qbittorrent": _probe_qbt_like, "rdtclient": _probe_qbt_like,
     "sabnzbd": _probe_sab, "jellyfin": _probe_jellyfin, "romm": _probe_romm,
     "gamevault": _probe_gamevault, "seerr": _probe_seerr,
 }

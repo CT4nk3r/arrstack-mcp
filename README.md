@@ -57,6 +57,8 @@ else.
 | **RomM** | System info, list platforms, list/search ROMs, game details |
 | **GameVault** | List/search PC games, game details, random game, reindex library |
 | **Bookshelf** | List/search authors & books, queue, missing, profiles, health |
+| **Kapowarr** | List/search/add comic volumes, manual search & download, queue, history, tasks, health |
+| **Kaizoku** | List/search/add manga, sources, chapters, queue activity, history, out-of-sync checks |
 | **Seerr** | Search movies/TV, request media (with season selection), list/check requests |
 
 Only configure the services you use — unconfigured services are gracefully skipped.
@@ -73,14 +75,16 @@ advertised tool catalog is configurable:
 
 Valid service names are `sonarr`, `radarr`, `lidarr`, `prowlarr`,
 `qbittorrent`, `rdtclient`, `sabnzbd`, `jellyfin`, `romm`, `gamevault`,
-`bookshelf`, and `seerr`. Aliases `qbt`, `rdt`, and `sab` are also accepted.
+`bookshelf`, `kapowarr`, `kaizoku`, and `seerr`. Aliases `qbt`, `rdt`, and `sab`
+are also accepted.
 
 ### Agent behaviour
 
 - `ALLOW_DESTRUCTIVE=false` hides every tool that deletes downloads or library
   files (`*_delete_queue_item`, `radarr_delete_movie_file`, `radarr_delete_movie`,
   `sonarr_delete_episode_file`, `sonarr_delete_series`, `qbt_remove_torrent`,
-  `qbt_remove_torrent_and_files`, `rdt_delete`, `sab_delete_job`, `seerr_delete_request`).
+  `qbt_remove_torrent_and_files`, `rdt_delete`, `sab_delete_job`,
+  `kapowarr_delete_volume`, `kaizoku_remove_manga`, `seerr_delete_request`).
   Default `true`.
 - `INSTRUCTION_PRESETS` appends opt-in workflow guidance to the server
   instructions. Available: `hun-ncore` (Hungarian dual-audio releases from nCore:
@@ -285,6 +289,9 @@ stop the server at startup with a list of every problem.
 | `GAMEVAULT_API_KEY` | If GameVault | GameVault API key (Admin panel → API Keys) |
 | `BOOKSHELF_URL` | No | Bookshelf base URL (e.g. `http://localhost:8787`) |
 | `BOOKSHELF_API_KEY` | If Bookshelf | Bookshelf API key (Settings → General) |
+| `KAPOWARR_URL` | No | Kapowarr base URL (e.g. `http://localhost:5656`) |
+| `KAPOWARR_API_KEY` | If Kapowarr | Kapowarr API key (Settings → General) |
+| `KAIZOKU_URL` | No | Kaizoku base URL (e.g. `http://localhost:3000`) |
 | `SEERR_URL` | No | Seerr / Overseerr / Jellyseerr base URL (e.g. `http://localhost:5055`) |
 | `SEERR_API_KEY` | If Seerr | Seerr API key (Settings → General) |
 | `ARD_ENABLED` | No | Agentic Resource Discovery publishing: `auto` (default; on for HTTP transports), `true`, or `false` |
@@ -550,6 +557,55 @@ behave like the Sonarr/Radarr/Lidarr equivalents.
 | `bookshelf_list_root_folders` | Root folders with free space |
 | `bookshelf_search_missing` | Trigger a search for all missing books |
 
+### Kapowarr (Comics)
+
+[Kapowarr](https://github.com/Casvt/Kapowarr) is an *arr-style comic book
+library manager using ComicVine metadata and GetComics (DDL) downloads. It
+exposes a REST API under `/api` authenticated with an `api_key` query parameter.
+
+| Tool | Description |
+|------|-------------|
+| `kapowarr_health` | App version + active status/health issues |
+| `kapowarr_list_volumes` | List or search volumes in the library (sort/filter supported) |
+| `kapowarr_search_volumes` | Search ComicVine for volumes to add |
+| `kapowarr_add_volume` | Add a volume by ComicVine ID and root folder |
+| `kapowarr_get_volume` | Volume details and its issue list |
+| `kapowarr_update_volume` | Change monitored / monitor-new-issues / monitoring scheme |
+| `kapowarr_delete_volume` | Remove a volume (optionally delete its files) |
+| `kapowarr_stats` | Library statistics (volumes, issues, files, size) |
+| `kapowarr_list_root_folders` | Root folders with IDs and free space |
+| `kapowarr_manual_search` | Search indexers for a volume or issue |
+| `kapowarr_download` | Queue a manual search result for download |
+| `kapowarr_queue` | Active download queue |
+| `kapowarr_history` | Recent download history |
+| `kapowarr_delete_queue_item` | Remove a queue item (optionally blocklist its link) |
+| `kapowarr_tasks` | Running/queued tasks and scheduled intervals |
+| `kapowarr_run_task` | Start a task (`refresh_and_scan`, `auto_search`, `update_all`, …) |
+
+### Kaizoku (Manga)
+
+[Kaizoku](https://github.com/oae/kaizoku) is a self-hosted manga downloader
+backed by mangal sources and a Postgres queue. These tools target the original
+project's tRPC API (`/api/trpc/...`, no authentication — keep it on a private
+network). The original repository is archived; the maintained Rensaiō fork
+exposes a different REST API and is not covered by these tools.
+
+| Tool | Description |
+|------|-------------|
+| `kaizoku_activity` | Queue counts (active, queued, scheduled, failed, completed, out-of-sync) |
+| `kaizoku_library` | Show the configured library folder |
+| `kaizoku_list_manga` | List manga in the library |
+| `kaizoku_get_manga` | Manga metadata and chapter list |
+| `kaizoku_sources` | Available manga sources |
+| `kaizoku_search_manga` | Search a source by keyword |
+| `kaizoku_add_manga` | Add a manga with a cron schedule (or `never`) |
+| `kaizoku_update_manga` | Change schedule / bind an AniList ID |
+| `kaizoku_remove_manga` | Remove a manga (optionally delete its files) |
+| `kaizoku_history` | Recently downloaded chapters |
+| `kaizoku_refresh_metadata` | Refresh metadata from the source |
+| `kaizoku_check_out_of_sync` | Check for out-of-sync chapters (all or one manga) |
+| `kaizoku_fix_out_of_sync` | Fix out-of-sync chapters (all or one manga) |
+
 ## Transport Options
 
 ```bash
@@ -734,6 +790,9 @@ is unset). See [`examples/`](examples/) for sample output.
 - **RomM**: User profile → API Tokens, or configure `ROMM_USER` and `ROMM_PASS`
 - **GameVault**: Admin panel → API Keys
 - **Bookshelf**: Settings → General → API Key (same as Readarr)
+- **Kapowarr**: Settings → General → API Key
+- **Kaizoku**: none — the original Kaizoku has no authentication; keep it on a
+  private network
 - **Seerr**: Settings → General → API Key
 
 ## Security

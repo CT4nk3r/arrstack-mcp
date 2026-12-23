@@ -233,6 +233,22 @@ SERVICES: dict[str, Service] = {
             group="Music & books",
         ),
         Service(
+            "kapowarr", "Kapowarr", "Comics — *arr-style comic book library manager",
+            "kapowarr_",
+            (_url("KAPOWARR_URL", "Kapowarr", 5656),
+             _api_key("KAPOWARR_API_KEY", "Kapowarr", "Settings → General")),
+            5656, ("kapowarr",), "Settings → General → API Key",
+            group="Music & books",
+        ),
+        Service(
+            "kaizoku", "Kaizoku", "Manga — self-hosted manga downloader (oae/kaizoku)",
+            "kaizoku_",
+            (_url("KAIZOKU_URL", "Kaizoku", 3000),),
+            3000, ("kaizoku",),
+            "No API key: the original Kaizoku has no authentication, so keep it on your private network",
+            group="Music & books",
+        ),
+        Service(
             "seerr", "Seerr", "Media Requests: Overseerr / Jellyseerr", "seerr_",
             (Setting("SEERR_URL", "url",
                      "Seerr / Overseerr / Jellyseerr base URL (e.g. `http://localhost:5055`)",
