@@ -96,11 +96,26 @@ def _looks_seerr(client, base):
     return isinstance(data, dict) and "version" in data and "commitTag" in data
 
 
+def _looks_kapowarr(client, base):
+    data = _json(client.get(f"{base}/api/public"))
+    return (
+        isinstance(data, dict)
+        and "error" in data
+        and isinstance(data.get("result"), dict)
+        and "authentication_method" in data["result"]
+    )
+
+
+def _looks_kaizoku(client, base):
+    data = _json(client.get(f"{base}/api/trpc/manga.activity"))
+    return isinstance(data, dict) and "result" in data and "error" not in data
+
+
 FINGERPRINTS: dict[str, Callable[[httpx.Client, str], bool]] = {
     **{key: _looks_arr for key in _ARR_BASED},
     "qbittorrent": _looks_qbt, "rdtclient": _looks_qbt, "sabnzbd": _looks_sab,
     "jellyfin": _looks_jellyfin, "romm": _looks_romm, "gamevault": _looks_gamevault,
-    "seerr": _looks_seerr,
+    "seerr": _looks_seerr, "kapowarr": _looks_kapowarr, "kaizoku": _looks_kaizoku,
 }
 
 

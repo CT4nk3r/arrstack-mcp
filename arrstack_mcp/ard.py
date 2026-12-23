@@ -76,12 +76,14 @@ _SERVICE_QUERIES = {
     "romm": "list the games in my ROM library",
     "gamevault": "pick a random PC game from my GameVault library",
     "bookshelf": "search for a book to add to my library",
+    "kapowarr": "search for comics to add to my comic library",
+    "kaizoku": "add a manga to my manga downloader",
     "seerr": "request a new movie for the family to watch",
 }
 _QUERY_PRIORITY = [
     "radarr", "sonarr", "qbittorrent", "romm", "lidarr",
     "jellyfin", "gamevault", "prowlarr", "sabnzbd", "rdtclient", "bookshelf",
-    "seerr",
+    "kapowarr", "kaizoku", "seerr",
 ]
 _GENERAL_QUERIES = [
     "search and manage my homelab media library",

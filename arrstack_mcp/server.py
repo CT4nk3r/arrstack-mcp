@@ -133,6 +133,9 @@ SAB_URL = SETTINGS["SAB_URL"].rstrip("/")
 SAB_API_KEY = SETTINGS["SAB_API_KEY"]
 BOOKSHELF_URL = SETTINGS["BOOKSHELF_URL"].rstrip("/")
 BOOKSHELF_API_KEY = SETTINGS["BOOKSHELF_API_KEY"]
+KAPOWARR_URL = SETTINGS["KAPOWARR_URL"].rstrip("/")
+KAPOWARR_API_KEY = SETTINGS["KAPOWARR_API_KEY"]
+KAIZOKU_URL = SETTINGS["KAIZOKU_URL"].rstrip("/")
 SEERR_URL = SETTINGS["SEERR_URL"].rstrip("/")
 SEERR_API_KEY = SETTINGS["SEERR_API_KEY"]
 ENABLED_SERVICES = SETTINGS["ENABLED_SERVICES"]
@@ -178,7 +181,8 @@ SERVICE_ALIASES = dict(config.SERVICE_ALIASES)
 _BASE_INSTRUCTIONS = (
     "Homelab media stack tools for Sonarr (TV), Radarr (Movies), Lidarr (Music), "
     "Prowlarr (Indexers), qBittorrent, RDTClient and SABnzbd (Downloads), Jellyfin (Streaming), "
-    "Seerr (Media requests), Bookshelf (Books), RomM (ROM library), and GameVault (PC game library). "
+    "Seerr (Media requests), Bookshelf (Books), Kapowarr (Comics), Kaizoku (Manga), "
+    "RomM (ROM library), and GameVault (PC game library). "
     "Use these tools to search, add, and manage media and game libraries."
 )
 
@@ -215,6 +219,9 @@ DESTRUCTIVE_TOOLS = frozenset({
     "radarr_delete_movie_file",
     "radarr_delete_movie",
     "lidarr_delete_queue_item",
+    "kapowarr_delete_volume",
+    "kapowarr_delete_queue_item",
+    "kaizoku_remove_manga",
     "seerr_delete_request",
     "qbt_remove_torrent",
     "qbt_remove_torrent_and_files",
@@ -837,6 +844,108 @@ def _seerr(path: str, method: str = "GET", json=None, params=None):
     if not SEERR_URL:
         return "Seerr is not configured. Set SEERR_URL and SEERR_API_KEY."
     return _arr_request("seerr", SEERR_URL, "/api/v1", SEERR_API_KEY, path, method, json, params)
+
+
+def _kapowarr(path: str, method: str = "GET", json=None, params=None, timeout: int = 60):
+    """HTTP helper for Kapowarr (comics): api_key query param, {error, result} envelope.
+
+    Kapowarr takes its key in the query string, so never log the full URL.
+    Returns the unwrapped ``result`` or an error string.
+    """
+    if not KAPOWARR_URL:
+        return "Kapowarr is not configured. Set KAPOWARR_URL and KAPOWARR_API_KEY."
+    if not KAPOWARR_API_KEY:
+        return "Kapowarr is not configured. Set KAPOWARR_API_KEY (Settings → General → API Key)."
+    logger.info("kapowarr %s %s", method, path)
+    query = dict(params or {})
+    query["api_key"] = KAPOWARR_API_KEY
+    try:
+        r = httpx.request(
+            method,
+            f"{KAPOWARR_URL}/api{path}",
+            params=query,
+            json=json,
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        data = _decode_json("kapowarr", r)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == 401:
+            return "kapowarr request failed: HTTP 401 — API key rejected (check KAPOWARR_API_KEY)"
+        return _http_error("kapowarr", error)
+    except httpx.RequestError as error:
+        return _http_error("kapowarr", error)
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return f"Kapowarr returned an unexpected response: {str(data)[:200]}"
+    if data.get("error"):
+        return f"Kapowarr error: {_redact(str(data['error']))}"
+    return data.get("result")
+
+
+def _kaizoku(procedure: str, input=None, mutation: bool = False, timeout: int = 60):
+    """Call a Kaizoku tRPC procedure (superjson envelope; original oae/kaizoku has no auth).
+
+    Queries use GET with ``?input={"json": ...}``; mutations use POST with the
+    same JSON body. Returns the unwrapped superjson ``json`` payload or an
+    error string.
+    """
+    if not KAIZOKU_URL:
+        return "Kaizoku is not configured. Set KAIZOKU_URL."
+    logger.info("kaizoku %s %s", "POST" if mutation else "GET", procedure)
+    payload = None if input is None else {"json": input}
+    try:
+        if mutation:
+            r = httpx.request(
+                "POST",
+                f"{KAIZOKU_URL}/api/trpc/{procedure}",
+                json=payload,
+                timeout=timeout,
+            )
+        else:
+            params = {"input": json.dumps(payload)} if payload is not None else None
+            r = httpx.request(
+                "GET",
+                f"{KAIZOKU_URL}/api/trpc/{procedure}",
+                params=params,
+                timeout=timeout,
+            )
+        r.raise_for_status()
+        data = _decode_json("kaizoku", r)
+    except httpx.HTTPStatusError as error:
+        try:
+            err = error.response.json().get("error")
+            if isinstance(err, dict):
+                err = err.get("json", err)
+            message = err.get("message") if isinstance(err, dict) else None
+        except (ValueError, AttributeError):
+            message = None
+        if message:
+            return f"kaizoku request failed: {_redact(str(message))}"
+        return _http_error("kaizoku", error)
+    except httpx.RequestError as error:
+        return _http_error("kaizoku", error)
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return f"Kaizoku returned an unexpected response: {str(data)[:200]}"
+    if data.get("error"):
+        err = data["error"]
+        if isinstance(err, dict):
+            err = err.get("json", err)
+        if isinstance(err, dict):
+            message = err.get("message") or err.get("code") or str(err)
+        else:
+            message = str(err)
+        return f"Kaizoku error: {_redact(message)}"
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return f"Kaizoku returned an unexpected response: {str(data)[:200]}"
+    inner = result.get("data")
+    if isinstance(inner, dict) and "json" in inner:
+        return inner["json"]
+    return inner
 
 
 # ════════════════════════════════════════════════════════════════
@@ -4015,6 +4124,599 @@ def bookshelf_search_missing() -> str:
     if isinstance(result, dict):
         return "🔍 Search triggered for all missing books."
     return str(result)
+
+
+# ════════════════════════════════════════════════════════════════
+#  Kapowarr Tools (Comics — ComicVine metadata, GetComics downloads)
+# ════════════════════════════════════════════════════════════════
+
+
+@mcp.tool()
+def kapowarr_health() -> str:
+    """Check Kapowarr health: app version plus any active status/health issues."""
+    about = _kapowarr("/system/about")
+    if isinstance(about, str):
+        return about
+    status = _kapowarr("/system/status")
+    lines = [
+        f"Kapowarr: {about.get('version', '?')} "
+        f"(Python {about.get('python_version', '?')}, DB v{about.get('database_version', '?')})"
+    ]
+    if isinstance(status, list):
+        if not status:
+            lines.append("Status: ✅ no issues")
+        else:
+            lines.append(f"Status: ⚠️  {len(status)} issue(s)")
+            for item in status:
+                if isinstance(item, dict):
+                    subtypes = ", ".join(str(s) for s in item.get("display_subtypes") or [])
+                    lines.append(f"  • {item.get('type', '?')}" + (f": {subtypes}" if subtypes else ""))
+                else:
+                    lines.append(f"  • {item}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kapowarr_list_volumes(query: str = "", sort: str = "", filter: str = "") -> str:
+    """List or search comic volumes in Kapowarr. Optional sort: TITLE, YEAR, VOLUME_NUMBER, RECENTLY_ADDED, PUBLISHER, WANTED, RECENTLY_RELEASED; filter: WANTED, MONITORED."""
+    params = {key: value for key, value in (("query", query), ("sort", sort), ("filter", filter)) if value}
+    data = _kapowarr("/volumes", params=params or None)
+    if isinstance(data, str):
+        return data
+    lines = []
+    for v in data:
+        have = v.get("issues_downloaded", 0) or 0
+        total = v.get("issue_count", 0) or 0
+        size_gb = (v.get("total_size", 0) or 0) / 1e9
+        icon = "👁️" if v.get("monitored") else "⏸️"
+        year = f" ({v['year']})" if v.get("year") else ""
+        publisher = f" — {v['publisher']}" if v.get("publisher") else ""
+        lines.append(
+            f"{icon} [{v.get('id', '?')}] {v.get('title', '?')}{year}{publisher}: "
+            f"{have}/{total} issues, {size_gb:.2f} GB"
+        )
+    return "\n".join(lines) or ("No volumes found." if query else "No volumes in library.")
+
+
+@mcp.tool()
+def kapowarr_search_volumes(query: str) -> str:
+    """Search ComicVine for comic volumes to add to Kapowarr. Returns comicvine_id and issue count."""
+    if not query.strip():
+        return "A search query is required."
+    data = _kapowarr("/volumes/search", params={"query": query})
+    if isinstance(data, str):
+        return data
+    lines = []
+    for r in data[:15]:
+        year = f" ({r['year']})" if r.get("year") else ""
+        publisher = f" — {r['publisher']}" if r.get("publisher") else ""
+        added = f" [already in library: volume_id {r['already_added']}]" if r.get("already_added") else ""
+        lines.append(
+            f"• {r.get('title', '?')}{year}{publisher} "
+            f"(vol {r.get('volume_number', '?')}, {r.get('issue_count', 0)} issues) "
+            f"[comicvine_id: {r.get('comicvine_id', '?')}]{added}"
+        )
+    if len(data) > 15:
+        lines.append(f"… and {len(data) - 15} more result(s).")
+    return "\n".join(lines) or "No results found."
+
+
+@mcp.tool()
+def kapowarr_add_volume(
+    comicvine_id: int,
+    root_folder_id: int,
+    monitor: bool = True,
+    monitoring_scheme: str = "all",
+    monitor_new_issues: bool = True,
+    auto_search: bool = True,
+    volume_folder: str = "",
+    special_version: str = "",
+) -> str:
+    """Add a comic volume from ComicVine to Kapowarr (see kapowarr_search_volumes / kapowarr_list_root_folders)."""
+    if comicvine_id <= 0 or root_folder_id <= 0:
+        return "Invalid comicvine_id or root_folder_id."
+    payload = {
+        "comicvine_id": comicvine_id,
+        "root_folder_id": root_folder_id,
+        "monitor": monitor,
+        "monitoring_scheme": monitoring_scheme,
+        "monitor_new_issues": monitor_new_issues,
+        "auto_search": auto_search,
+    }
+    if volume_folder:
+        payload["volume_folder"] = volume_folder
+    if special_version:
+        payload["special_version"] = special_version
+    result = _kapowarr("/volumes", method="POST", json=payload)
+    if isinstance(result, str):
+        return result
+    return (
+        f"✅ Added [{result.get('id', '?')}] {result.get('title', '?')} "
+        f"(vol {result.get('volume_number', '?')}, {result.get('issue_count', 0)} issues)."
+    )
+
+
+@mcp.tool()
+def kapowarr_get_volume(volume_id: int) -> str:
+    """Get details and the issue list for a comic volume in Kapowarr."""
+    if volume_id <= 0:
+        return "Invalid volume_id."
+    v = _kapowarr(f"/volumes/{volume_id}")
+    if isinstance(v, str):
+        return v
+    lines = [
+        f"Title: {v.get('title', '?')}" + (f" ({v.get('year')})" if v.get("year") else ""),
+        f"ID: {v.get('id', '?')} | ComicVine ID: {v.get('comicvine_id', '?')} | Volume #{v.get('volume_number', '?')}",
+        f"Publisher: {v.get('publisher') or '?'}",
+        f"Monitored: {v.get('monitored', False)} | Monitor new issues: {v.get('monitor_new_issues', False)} | "
+        f"Special version: {v.get('special_version') or 'normal'}",
+        f"Issues: {v.get('issues_downloaded', 0)}/{v.get('issue_count', 0)} downloaded, "
+        f"{(v.get('total_size', 0) or 0) / 1e9:.2f} GB",
+        f"Folder: {v.get('folder', '?')}",
+    ]
+    if v.get("site_url"):
+        lines.append(f"URL: {v['site_url']}")
+    issues = v.get("issues") or []
+    if issues:
+        lines.append("Issues:")
+        for i in issues[:100]:
+            files = i.get("files") or []
+            state = "✅" if files else ("👁️" if i.get("monitored") else "⏸️")
+            title = f" — {i['title']}" if i.get("title") else ""
+            date = f" ({i['date']})" if i.get("date") else ""
+            lines.append(f"  {state} [issue_id: {i.get('id', '?')}] #{i.get('issue_number', '?')}{title}{date}")
+        if len(issues) > 100:
+            lines.append(f"  … and {len(issues) - 100} more issues")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kapowarr_update_volume(
+    volume_id: int,
+    monitored: bool | None = None,
+    monitor_new_issues: bool | None = None,
+    monitoring_scheme: str = "",
+) -> str:
+    """Update a comic volume in Kapowarr: monitored, monitor_new_issues, or monitoring_scheme (all, missing, none)."""
+    if volume_id <= 0:
+        return "Invalid volume_id."
+    payload = {}
+    if monitored is not None:
+        payload["monitored"] = monitored
+    if monitor_new_issues is not None:
+        payload["monitor_new_issues"] = monitor_new_issues
+    if monitoring_scheme:
+        payload["monitoring_scheme"] = monitoring_scheme
+    if not payload:
+        return "Nothing to update: pass monitored, monitor_new_issues, or monitoring_scheme."
+    result = _kapowarr(f"/volumes/{volume_id}", method="PUT", json=payload)
+    if isinstance(result, str):
+        return result
+    return f"✅ Updated volume {volume_id}."
+
+
+@mcp.tool()
+def kapowarr_delete_volume(volume_id: int, delete_folder: bool = False) -> str:
+    """Remove a volume from Kapowarr; delete_folder=true also deletes its downloaded files."""
+    if volume_id <= 0:
+        return "Invalid volume_id."
+    result = _kapowarr(
+        f"/volumes/{volume_id}",
+        method="DELETE",
+        params={"delete_folder": "true" if delete_folder else "false"},
+    )
+    if isinstance(result, str):
+        return result
+    return (
+        f"🗑️ Removed volume {volume_id}"
+        + (" and its folder." if delete_folder else " (files kept on disk).")
+    )
+
+
+@mcp.tool()
+def kapowarr_stats() -> str:
+    """Show Kapowarr library statistics: volumes, issues downloaded, files and disk usage."""
+    data = _kapowarr("/volumes/stats")
+    if isinstance(data, str):
+        return data
+    return (
+        f"Volumes: {data.get('volumes', 0)} "
+        f"({data.get('monitored', 0)} monitored, {data.get('unmonitored', 0)} unmonitored)\n"
+        f"Issues: {data.get('downloaded_issues', 0)}/{data.get('issues', 0)} downloaded\n"
+        f"Files: {data.get('files', 0)} ({(data.get('total_file_size', 0) or 0) / 1e9:.2f} GB)"
+    )
+
+
+@mcp.tool()
+def kapowarr_list_root_folders() -> str:
+    """List Kapowarr root folders with IDs and free space (needed for kapowarr_add_volume)."""
+    data = _kapowarr("/rootfolder")
+    if isinstance(data, str):
+        return data
+    lines = []
+    for r in data:
+        size = r.get("size") if isinstance(r.get("size"), dict) else {}
+        free = size.get("free")
+        suffix = f" — {free / 1e9:.1f} GB free" if isinstance(free, (int, float)) else ""
+        lines.append(f"• [{r.get('id', '?')}] {r.get('folder', '?')}{suffix}")
+    return "\n".join(lines) or "No root folders configured."
+
+
+@mcp.tool()
+def kapowarr_manual_search(volume_id: int, issue_id: int = 0) -> str:
+    """Search indexers for a Kapowarr volume (or one issue when issue_id is given). Returns links and indexer IDs for kapowarr_download."""
+    if volume_id <= 0 or issue_id < 0:
+        return "Invalid volume_id or issue_id."
+    path = f"/issues/{issue_id}/manualsearch" if issue_id else f"/volumes/{volume_id}/manualsearch"
+    data = _kapowarr(path, timeout=120)
+    if isinstance(data, str):
+        return data
+    if not data:
+        return "No search results found."
+    lines = [f"Found {len(data)} result(s):"]
+    for r in data[:25]:
+        match = "✅ match" if r.get("match") else f"❌ {r.get('match_issue') or 'no match'}"
+        size_mb = (r.get("size", 0) or 0) / 1e6
+        lines.append(
+            f"• {r.get('display_title', '?')}\n"
+            f"  indexer: {r.get('indexer_title', '?')} (id {r.get('indexer_id', '?')}), "
+            f"{size_mb:.1f} MB, {match}\n"
+            f"  link: {r.get('link', '?')}"
+        )
+    if len(data) > 25:
+        lines.append(f"… and {len(data) - 25} more result(s).")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kapowarr_download(
+    volume_id: int,
+    link: str,
+    indexer_id: int,
+    force_match: bool = False,
+    issue_id: int = 0,
+) -> str:
+    """Queue a manual search result for download in Kapowarr (use link and indexer_id from kapowarr_manual_search)."""
+    if volume_id <= 0 or issue_id < 0 or indexer_id <= 0 or not link.strip():
+        return "Invalid volume_id, issue_id, indexer_id, or link."
+    path = f"/issues/{issue_id}/download" if issue_id else f"/volumes/{volume_id}/download"
+    result = _kapowarr(
+        path,
+        method="POST",
+        json={"link": link, "indexer_id": indexer_id, "force_match": force_match},
+    )
+    if isinstance(result, str):
+        return result
+    target = f"volume {volume_id}" + (f" issue {issue_id}" if issue_id else "")
+    return f"⬇️ Queued download for {target}."
+
+
+@mcp.tool()
+def kapowarr_queue() -> str:
+    """Show Kapowarr's active download queue with queue IDs and progress."""
+    data = _kapowarr("/activity/queue")
+    if isinstance(data, str):
+        return data
+    lines = []
+    for d in data:
+        progress = d.get("progress", 0) or 0
+        size_mb = (d.get("size", 0) or 0) / 1e6
+        lines.append(
+            f"• [queue_id: {d.get('id', '?')}] {d.get('title') or d.get('web_title') or '?'} — "
+            f"{d.get('status', '?')} {progress:.0f}% ({size_mb:.1f} MB, volume {d.get('volume_id', '?')})"
+        )
+    return "\n".join(lines) or "Queue is empty."
+
+
+@mcp.tool()
+def kapowarr_history(volume_id: int = 0, issue_id: int = 0, offset: int = 0) -> str:
+    """Show recent Kapowarr download history (50 per block; optionally filtered by volume or issue)."""
+    params = {}
+    if volume_id:
+        params["volume_id"] = volume_id
+    if issue_id:
+        params["issue_id"] = issue_id
+    if offset:
+        params["offset"] = offset
+    data = _kapowarr("/activity/history", params=params or None)
+    if isinstance(data, str):
+        return data
+    lines = []
+    for h in data:
+        icon = "✅" if h.get("success") else "❌"
+        lines.append(
+            f"{icon} {h.get('downloaded_at', '?')} — {h.get('file_title') or h.get('web_title') or '?'} "
+            f"(vol {h.get('volume_id', '?')}, issue {h.get('issue_id', '?')}, {h.get('source', '?')})"
+        )
+    return "\n".join(lines) or "No download history."
+
+
+@mcp.tool()
+def kapowarr_delete_queue_item(download_id: int, blocklist: bool = False) -> str:
+    """Remove a download from Kapowarr's queue; blocklist=true also blocklists its link."""
+    if download_id <= 0:
+        return "Invalid download_id."
+    result = _kapowarr(
+        f"/activity/queue/{download_id}",
+        method="DELETE",
+        json={"blocklist": blocklist},
+    )
+    if isinstance(result, str):
+        return result
+    return f"🗑️ Removed queue item {download_id}" + (
+        " and blocklisted its link." if blocklist else "."
+    )
+
+
+@mcp.tool()
+def kapowarr_tasks() -> str:
+    """List running/queued Kapowarr tasks and the scheduled task intervals."""
+    data = _kapowarr("/system/tasks")
+    if isinstance(data, str):
+        return data
+    scheduled = _kapowarr("/system/tasks/planning")
+    lines = []
+    if data:
+        lines.append("Queue:")
+        for t in data:
+            state = "running" if t.get("running") else "queued"
+            message = f" — {t['message']}" if t.get("message") else ""
+            lines.append(
+                f"• [task_id: {t.get('id', '?')}] {t.get('display_title') or t.get('action', '?')} "
+                f"({state}){message}"
+            )
+    else:
+        lines.append("Queue: empty")
+    if isinstance(scheduled, list) and scheduled:
+        lines.append("Scheduled:")
+        for t in scheduled:
+            lines.append(
+                f"• {t.get('display_name') or t.get('task_name', '?')} — "
+                f"schedule {t.get('schedule', '?')}, next {t.get('next_run', '?')}"
+            )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kapowarr_run_task(cmd: str, volume_id: int = 0, issue_id: int = 0) -> str:
+    """Start a Kapowarr task. Common cmd values: refresh_and_scan, auto_search, auto_search_issue, update_all, rss_sync, backup_db."""
+    if not cmd.strip():
+        return "cmd is required."
+    payload = {"cmd": cmd.strip()}
+    if volume_id:
+        payload["volume_id"] = volume_id
+    if issue_id:
+        payload["issue_id"] = issue_id
+    result = _kapowarr("/system/tasks", method="POST", json=payload)
+    if isinstance(result, str):
+        return result
+    task_id = result.get("id", "?") if isinstance(result, dict) else "?"
+    return f"▶️ Started Kapowarr task '{cmd.strip()}' (task_id: {task_id})."
+
+
+# ════════════════════════════════════════════════════════════════
+#  Kaizoku Tools (Manga — original oae/kaizoku tRPC API)
+# ════════════════════════════════════════════════════════════════
+
+
+@mcp.tool()
+def kaizoku_activity() -> str:
+    """Show Kaizoku queue counts: active, queued, scheduled, failed, completed, out-of-sync."""
+    data = _kaizoku("manga.activity")
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return str(data)
+    return (
+        f"Active: {data.get('active', 0)} | Queued: {data.get('queued', 0)} | "
+        f"Scheduled: {data.get('scheduled', 0)}\n"
+        f"Completed: {data.get('completed', 0)} | Failed: {data.get('failed', 0)} | "
+        f"Out of sync: {data.get('outOfSync', 0)}"
+    )
+
+
+@mcp.tool()
+def kaizoku_library() -> str:
+    """Show the manga library folder configured in Kaizoku."""
+    data = _kaizoku("library.query")
+    if isinstance(data, str):
+        return data
+    if not data:
+        return "No library configured in Kaizoku. Create one in the web UI."
+    if isinstance(data, dict):
+        return f"Library [{data.get('id', '?')}]: {data.get('path', '?')}"
+    return str(data)
+
+
+@mcp.tool()
+def kaizoku_list_manga() -> str:
+    """List manga in the Kaizoku library with IDs, sources, schedules, and chapter counts."""
+    data = _kaizoku("manga.query")
+    if isinstance(data, str):
+        return data
+    lines = []
+    for m in data:
+        chapters = m.get("chapters") or []
+        out = len(m.get("outOfSyncChapters") or [])
+        flag = f" ⚠️ {out} out of sync" if out else ""
+        lines.append(
+            f"• [{m.get('id', '?')}] {m.get('title', '?')} — source: {m.get('source', '?')}, "
+            f"schedule: {m.get('interval', '?')}, {len(chapters)} chapters{flag}"
+        )
+    return "\n".join(lines) or "No manga in the Kaizoku library."
+
+
+@mcp.tool()
+def kaizoku_get_manga(manga_id: int) -> str:
+    """Get details and the chapter list for a manga in Kaizoku."""
+    if manga_id <= 0:
+        return "Invalid manga_id."
+    m = _kaizoku("manga.get", {"id": manga_id})
+    if isinstance(m, str):
+        return m
+    meta = m.get("metadata") or {}
+    lines = [
+        f"Title: {m.get('title', '?')}",
+        f"ID: {m.get('id', '?')} | Source: {m.get('source', '?')} | Schedule: {m.get('interval', '?')}",
+    ]
+    if meta.get("status"):
+        lines.append(f"Status: {meta['status']}")
+    if meta.get("authors"):
+        lines.append(f"Authors: {', '.join(str(a) for a in meta['authors'])}")
+    if meta.get("genres"):
+        lines.append(f"Genres: {', '.join(str(g) for g in meta['genres'])}")
+    if meta.get("summary"):
+        lines.append(f"Summary: {str(meta['summary'])[:300]}")
+    chapters = m.get("chapters") or []
+    lines.append(f"Chapters: {len(chapters)}")
+    for c in chapters[:30]:
+        size_mb = (c.get("size", 0) or 0) / 1e6
+        lines.append(
+            f"  • [chapter_id: {c.get('id', '?')}] idx {c.get('index', '?')} — "
+            f"{c.get('fileName', '?')} ({size_mb:.1f} MB)"
+        )
+    if len(chapters) > 30:
+        lines.append(f"  … and {len(chapters) - 30} more chapters")
+    out = m.get("outOfSyncChapters") or []
+    if out:
+        lines.append(f"⚠️  {len(out)} out-of-sync chapter(s)")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kaizoku_sources() -> str:
+    """List manga sources available in Kaizoku (for kaizoku_search_manga and kaizoku_add_manga)."""
+    data = _kaizoku("manga.sources")
+    if isinstance(data, str):
+        return data
+    if isinstance(data, list):
+        return "\n".join(f"• {s}" for s in data) or "No sources available."
+    return str(data)
+
+
+@mcp.tool()
+def kaizoku_search_manga(keyword: str, source: str) -> str:
+    """Search a Kaizoku source for manga by keyword (use kaizoku_sources for valid source names)."""
+    if not keyword.strip() or not source.strip():
+        return "keyword and source are required."
+    data = _kaizoku("manga.search", {"keyword": keyword, "source": source}, timeout=120)
+    if isinstance(data, str):
+        return data
+    lines = []
+    for r in data[:20]:
+        status = f" [{r['status']}]" if r.get("status") else ""
+        lines.append(f"• {r.get('title', '?')}{status}")
+    if len(data) > 20:
+        lines.append(f"… and {len(data) - 20} more result(s).")
+    return "\n".join(lines) or "No results found."
+
+
+@mcp.tool()
+def kaizoku_add_manga(source: str, title: str, interval: str = "0 0 * * *") -> str:
+    """Add manga to Kaizoku (exact title from kaizoku_search_manga). interval is a cron expression or 'never'; default daily at midnight."""
+    if not source.strip() or not title.strip() or not interval.strip():
+        return "source, title, and interval are required."
+    result = _kaizoku(
+        "manga.add",
+        {"source": source, "title": title, "interval": interval},
+        mutation=True,
+    )
+    if isinstance(result, str):
+        return result
+    manga_id = result.get("id", "?") if isinstance(result, dict) else "?"
+    return f"✅ Added '{title}' from {source} [manga_id: {manga_id}], schedule: {interval}."
+
+
+@mcp.tool()
+def kaizoku_update_manga(manga_id: int, interval: str, anilist_id: str = "") -> str:
+    """Update a manga's check schedule in Kaizoku (cron expression or 'never'); optionally bind an AniList ID."""
+    if manga_id <= 0 or not interval.strip():
+        return "Invalid manga_id or interval."
+    payload = {"id": manga_id, "interval": interval}
+    if anilist_id.strip():
+        payload["anilistId"] = anilist_id.strip()
+    result = _kaizoku("manga.update", payload, mutation=True)
+    if isinstance(result, str):
+        return result
+    return f"✅ Updated manga {manga_id} (schedule: {interval})."
+
+
+@mcp.tool()
+def kaizoku_remove_manga(manga_id: int, remove_files: bool = False) -> str:
+    """Remove a manga from Kaizoku; remove_files=true also deletes its downloaded files."""
+    if manga_id <= 0:
+        return "Invalid manga_id."
+    result = _kaizoku(
+        "manga.remove",
+        {"id": manga_id, "shouldRemoveFiles": remove_files},
+        mutation=True,
+    )
+    if isinstance(result, str):
+        return result
+    return f"🗑️ Removed manga {manga_id}" + (
+        " and its files." if remove_files else " (files kept)."
+    )
+
+
+@mcp.tool()
+def kaizoku_history() -> str:
+    """Show the 50 most recent downloaded chapters in Kaizoku."""
+    data = _kaizoku("manga.history")
+    if isinstance(data, str):
+        return data
+    lines = []
+    for c in data:
+        manga = (c.get("manga") or {}).get("title", "?")
+        size_mb = (c.get("size", 0) or 0) / 1e6
+        created = str(c.get("createdAt") or "?")[:10]
+        lines.append(
+            f"• {created} — {manga} ch. {c.get('index', '?')} "
+            f"({c.get('fileName', '?')}, {size_mb:.1f} MB)"
+        )
+    return "\n".join(lines) or "No chapter history."
+
+
+@mcp.tool()
+def kaizoku_refresh_metadata(manga_id: int) -> str:
+    """Refresh a manga's metadata from its source and rewrite its metadata files."""
+    if manga_id <= 0:
+        return "Invalid manga_id."
+    result = _kaizoku("manga.refreshMetaData", {"id": manga_id}, mutation=True)
+    if isinstance(result, str):
+        return result
+    return f"🔄 Refreshed metadata for manga {manga_id}."
+
+
+@mcp.tool()
+def kaizoku_check_out_of_sync(manga_id: int = 0) -> str:
+    """Check Kaizoku for out-of-sync chapters (all manga, or one manga when manga_id is given)."""
+    if manga_id < 0:
+        return "Invalid manga_id."
+    result = _kaizoku(
+        "manga.checkOutOfSyncChapters",
+        {"id": manga_id or None},
+        mutation=True,
+    )
+    if isinstance(result, str):
+        return result
+    scope = f"manga {manga_id}" if manga_id else "all manga"
+    return f"🔍 Out-of-sync chapter check queued for {scope}."
+
+
+@mcp.tool()
+def kaizoku_fix_out_of_sync(manga_id: int = 0) -> str:
+    """Fix out-of-sync chapters in Kaizoku (all manga, or one manga when manga_id is given)."""
+    if manga_id < 0:
+        return "Invalid manga_id."
+    result = _kaizoku(
+        "manga.fixOutOfSyncChapters",
+        {"id": manga_id or None},
+        mutation=True,
+    )
+    if isinstance(result, str):
+        return result
+    scope = f"manga {manga_id}" if manga_id else "all manga"
+    return f"🛠️ Out-of-sync chapter fix queued for {scope}."
 
 
 # ── Entrypoint ──
