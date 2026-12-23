@@ -10,7 +10,7 @@
       "identifier": "urn:air:arrstack.example.com:server:arrstack",
       "displayName": "arrstack-mcp",
       "type": "application/mcp-server-card+json",
-      "description": "Configurable MCP server exposing homelab media and game services (Sonarr, Radarr, Lidarr, Prowlarr, qBittorrent, RDTClient, SABnzbd, Jellyfin, RomM, GameVault, Bookshelf, Seerr) as tools for AI assistants to search, add, and manage media and game libraries.",
+      "description": "Configurable MCP server exposing homelab media and game services (Sonarr, Radarr, Lidarr, Prowlarr, qBittorrent, RDTClient, SABnzbd, Jellyfin, RomM, GameVault, Bookshelf, Seerr, Bitmagnet) as tools for AI assistants to search, add, and manage media and game libraries.",
       "tags": [
         "sonarr",
         "radarr",
@@ -24,12 +24,15 @@
         "gamevault",
         "bookshelf",
         "seerr",
+        "bitmagnet",
         "mcp",
         "homelab",
         "media",
         "self-hosted"
       ],
       "capabilities": [
+        "bitmagnet_complex_search",
+        "bitmagnet_simple_search",
         "bookshelf_get_author",
         "bookshelf_health",
         "bookshelf_list_authors",
