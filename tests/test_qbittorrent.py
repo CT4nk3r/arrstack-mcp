@@ -732,5 +732,233 @@ class ExtendedQBittorrentToolsTests(unittest.TestCase):
         self.assertIn("❌", server.qbt_remove_tags("hash1", ""))
 
 
+class FmtTsTests(unittest.TestCase):
+    def test_valid_epoch_formats_rfc3339_utc(self):
+        self.assertEqual(server._fmt_ts(1700000000), "2023-11-14T22:13:20Z")
+
+    def test_zero_and_negative_return_na(self):
+        self.assertEqual(server._fmt_ts(0), "N/A")
+        self.assertEqual(server._fmt_ts(-1), "N/A")
+
+    def test_none_bool_and_non_numeric_return_na(self):
+        self.assertEqual(server._fmt_ts(None), "N/A")
+        self.assertEqual(server._fmt_ts(True), "N/A")
+        self.assertEqual(server._fmt_ts(False), "N/A")
+        self.assertEqual(server._fmt_ts("1700000000"), "N/A")
+
+    def test_overflow_and_nan_return_na(self):
+        self.assertEqual(server._fmt_ts(10**20), "N/A")
+        self.assertEqual(server._fmt_ts(float("nan")), "N/A")
+        self.assertEqual(server._fmt_ts(float("inf")), "N/A")
+
+
+class QbtListTorrentsTests(unittest.TestCase):
+    @staticmethod
+    def _sample_torrent(i=1, category="pirn", added_on=1700000000, completion_on=1700003600, progress=1.0, state="stalledUP"):
+        return {
+            "hash": f"{i:040x}",
+            "name": f"Release.{i}",
+            "category": category,
+            "progress": progress,
+            "state": state,
+            "size": 2_000_000_000,
+            "dlspeed": 0,
+            "upspeed": 0,
+            "added_on": added_on,
+            "completion_on": completion_on,
+        }
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_forwards_category_tag_sort_reverse(self, qbt):
+        qbt.return_value = [self._sample_torrent()]
+        server.qbt_list_torrents(
+            filter="completed",
+            category=" pirn ",
+            tag=" hd ",
+            sort="completion_on",
+            reverse=True,
+            limit=10,
+        )
+        qbt.assert_called_once_with(
+            "/torrents/info",
+            params={
+                "filter": "completed",
+                "category": "pirn",
+                "tag": "hd",
+                "sort": "completion_on",
+                "reverse": "true",
+            },
+        )
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_omits_empty_or_whitespace_category_and_tag(self, qbt):
+        qbt.return_value = []
+        out = server.qbt_list_torrents(category="   ", tag="")
+        qbt.assert_called_once_with("/torrents/info", params={"filter": "all"})
+        self.assertEqual(out, "No torrents.")
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_encodes_special_chars_via_params(self, qbt):
+        qbt.return_value = []
+        server.qbt_list_torrents(category="Sci-Fi / 4K café")
+        _, kwargs = qbt.call_args
+        self.assertEqual(kwargs["params"]["category"], "Sci-Fi / 4K café")
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_filter_validation_rejects_invalid_and_guides_user(self, qbt):
+        out_cat = server.qbt_list_torrents(filter="category:pirn")
+        self.assertIn("❌", out_cat)
+        self.assertIn('category="pirn"', out_cat)
+
+        out_paused = server.qbt_list_torrents(filter="paused")
+        self.assertIn("❌", out_paused)
+        self.assertIn("stopped", out_paused)
+
+        out_typo = server.qbt_list_torrents(filter="downloadng")
+        self.assertIn("❌", out_typo)
+        self.assertIn("downloading", out_typo)
+
+        qbt.assert_not_called()
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_filter_stopped_is_accepted(self, qbt):
+        qbt.return_value = []
+        server.qbt_list_torrents(filter="stopped")
+        qbt.assert_called_once_with("/torrents/info", params={"filter": "stopped"})
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_sort_aliases_and_invalid_sort(self, qbt):
+        qbt.return_value = []
+        server.qbt_list_torrents(sort="completion_date")
+        self.assertEqual(qbt.call_args.kwargs["params"]["sort"], "completion_on")
+
+        server.qbt_list_torrents(sort="addition_date")
+        self.assertEqual(qbt.call_args.kwargs["params"]["sort"], "added_on")
+
+        calls_before = qbt.call_count
+        out = server.qbt_list_torrents(sort="not_a_field")
+        self.assertIn("❌", out)
+        self.assertEqual(qbt.call_count, calls_before)
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_limit_default_50_slicing_and_zero_all(self, qbt):
+        qbt.return_value = [self._sample_torrent(i) for i in range(55)]
+        out_default = server.qbt_list_torrents()
+        self.assertEqual(out_default.count("• ["), 50)
+        self.assertIn("… showing 50 of 55 torrents", out_default)
+
+        out_two = server.qbt_list_torrents(limit=2)
+        self.assertEqual(out_two.count("• ["), 2)
+        self.assertIn("… showing 2 of 55 torrents", out_two)
+
+        out_all = server.qbt_list_torrents(limit=0)
+        self.assertEqual(out_all.count("• ["), 55)
+        self.assertNotIn("showing ", out_all)
+
+    def test_limit_rejects_negative_bool_and_non_int(self):
+        self.assertIn("❌", server.qbt_list_torrents(limit=-1))
+        self.assertIn("❌", server.qbt_list_torrents(limit=True))
+        self.assertIn("❌", server.qbt_list_torrents(limit="10"))
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_output_includes_category_added_and_omits_incomplete_completed(self, qbt):
+        qbt.return_value = [
+            self._sample_torrent(1, category="pirn", added_on=1700000000, completion_on=1700003600),
+            self._sample_torrent(2, category="", added_on=1700000000, completion_on=-1, progress=0.4, state="downloading"),
+        ]
+        out = server.qbt_list_torrents()
+        lines = out.splitlines()
+        self.assertIn("[pirn]", lines[0])
+        self.assertIn("added: 2023-11-14T22:13:20Z, completed: 2023-11-14T23:13:20Z", lines[0])
+        self.assertIn("[uncategorized]", lines[1])
+        self.assertIn("added: 2023-11-14T22:13:20Z)", lines[1])
+        self.assertNotIn("completed:", lines[1])
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_returns_error_string_from_qbt(self, qbt):
+        qbt.return_value = "qBittorrent request error: boom"
+        self.assertEqual(server.qbt_list_torrents(), "qBittorrent request error: boom")
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_handles_non_list_response(self, qbt):
+        qbt.return_value = {"unexpected": True}
+        self.assertIn("❌", server.qbt_list_torrents())
+
+
+class QbtTorrentDetailsTests(unittest.TestCase):
+    def test_empty_hash_rejected(self):
+        self.assertIn("❌", server.qbt_torrent_details("   "))
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_strips_hash_and_fetches_category_when_missing_from_properties(self, qbt):
+        qbt.side_effect = [
+            {
+                "save_path": "/data/pirn",
+                "total_size": 1_000_000_000,
+                "total_downloaded": 500_000_000,
+                "total_uploaded": 0,
+                "share_ratio": 0.0,
+                "seeds": 3,
+                "peers": 5,
+                "addition_date": 1700000000,
+                "completion_date": -1,
+                "comment": "test",
+            },
+            [{"hash": "abc123", "category": "pirn"}],
+        ]
+        out = server.qbt_torrent_details("  abc123  ")
+        self.assertEqual(qbt.call_args_list[0].kwargs["params"], {"hash": "abc123"})
+        self.assertEqual(qbt.call_args_list[1].args[0], "/torrents/info")
+        self.assertEqual(qbt.call_args_list[1].kwargs["params"], {"hashes": "abc123"})
+        self.assertIn("Category: pirn", out)
+        self.assertIn("Added on: 2023-11-14T22:13:20Z", out)
+        self.assertIn("Completed on: N/A", out)
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_uses_category_from_properties_without_extra_call(self, qbt):
+        qbt.return_value = {
+            "category": "radarr",
+            "save_path": "/data/movies",
+            "total_size": 1_000_000_000,
+            "total_downloaded": 1_000_000_000,
+            "total_uploaded": 1_000_000_000,
+            "share_ratio": 1.0,
+            "seeds": 10,
+            "peers": 1,
+            "addition_date": 1700000000,
+            "completion_date": 1700003600,
+        }
+        out = server.qbt_torrent_details("abc123")
+        qbt.assert_called_once()
+        self.assertIn("Category: radarr", out)
+        self.assertIn("Completed on: 2023-11-14T23:13:20Z", out)
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_degrades_gracefully_when_info_empty_or_error(self, qbt):
+        props = {
+            "save_path": "/data",
+            "total_size": 0,
+            "total_downloaded": 0,
+            "total_uploaded": 0,
+            "share_ratio": 0.0,
+            "seeds": 0,
+            "peers": 0,
+            "addition_date": 0,
+            "completion_date": -1,
+        }
+        for info_result in ([], "qBittorrent request error: timeout", [None]):
+            qbt.side_effect = [props, info_result]
+            out = server.qbt_torrent_details("abc123")
+            self.assertIn("Category: N/A", out)
+            self.assertIn("Added on: N/A", out)
+            self.assertIn("Completed on: N/A", out)
+
+    @patch("arrstack_mcp.server._qbt")
+    def test_returns_error_string_from_properties(self, qbt):
+        qbt.return_value = "qBittorrent request failed: HTTP 404 — Not found"
+        out = server.qbt_torrent_details("deadbeef")
+        self.assertIn("HTTP 404", out)
+
+
 if __name__ == "__main__":
     unittest.main()
