@@ -2674,18 +2674,130 @@ def _qbt_add_source(source, category="", save_path="", paused=False):
     return f"❌ Failed to add to qBittorrent: {detail}"
 
 
+_QBT_VALID_FILTERS = (
+    "all",
+    "downloading",
+    "seeding",
+    "completed",
+    "stopped",
+    "active",
+    "inactive",
+    "resumed",
+    "stalled",
+    "stalled_uploading",
+    "stalled_downloading",
+    "errored",
+)
+_QBT_SORT_ALIASES = {
+    "completion_date": "completion_on",
+    "addition_date": "added_on",
+}
+_QBT_VALID_SORTS = (
+    "added_on",
+    "completion_on",
+    "name",
+    "size",
+    "progress",
+    "ratio",
+    "state",
+    "category",
+    "dlspeed",
+    "upspeed",
+    "num_seeds",
+    "num_leechs",
+    "eta",
+    "priority",
+    "save_path",
+    "tags",
+    "downloaded",
+    "uploaded",
+    "last_activity",
+)
+
+
+def _fmt_ts(ts) -> str:
+    """Format a UNIX epoch timestamp as RFC3339 UTC (YYYY-MM-DDTHH:MM:SSZ), or 'N/A'."""
+    if ts is None or isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return "N/A"
+    if ts <= 0:
+        return "N/A"
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return "N/A"
+
+
 @mcp.tool()
-def qbt_list_torrents(filter: str = "all") -> str:
-    """List torrents in qBittorrent.
+def qbt_list_torrents(
+    filter: str = "all",
+    category: str = "",
+    tag: str = "",
+    sort: str = "",
+    reverse: bool = False,
+    limit: int = 50,
+) -> str:
+    """List torrents in qBittorrent with optional filters, sorting, and RFC3339 UTC timestamps.
 
     Args:
-        filter: Filter torrents — "all", "downloading", "seeding", "completed", "paused", "active", "stalled".
+        filter: One of: all, downloading, seeding, completed, stopped, active, inactive, resumed, stalled, stalled_uploading, stalled_downloading, errored. Use "stopped" instead of deprecated "paused"; use category= to filter by category.
+        category: Optional exact, case-sensitive category name. Empty string returns all categories.
+        tag: Optional tag filter. Empty string returns all tags.
+        sort: Optional sort field (e.g. added_on, completion_on, name, size, progress, ratio, state, category, dlspeed, upspeed, num_seeds, num_leechs). Aliases: addition_date→added_on, completion_date→completion_on.
+        reverse: Sort in descending order.
+        limit: Max torrents to return (default 50; 0 returns all — large outputs may exceed tool size limits).
     """
-    data = _qbt("/torrents/info", params={"filter": filter})
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        return "❌ Invalid limit: must be a non-negative integer (default 50, 0 for all)."
+
+    if not isinstance(filter, str):
+        valid = ", ".join(_QBT_VALID_FILTERS)
+        return f"❌ Invalid filter '{filter}'. Valid values: {valid}."
+    flt = filter.strip().lower()
+    if flt not in _QBT_VALID_FILTERS:
+        valid = ", ".join(_QBT_VALID_FILTERS)
+        hint = ""
+        if flt == "paused":
+            hint = ' Use filter="stopped" on qBittorrent 5.x ("paused" is silently ignored).'
+        elif flt.startswith("category:"):
+            suggested = filter.strip()[len("category:"):].strip()
+            hint = f' Use the category="{suggested}" parameter instead of filter="category:...".'
+        return f"❌ Invalid filter '{filter}'.{hint} Valid values: {valid}."
+
+    if not isinstance(sort, str):
+        return "❌ Invalid sort: must be a string."
+    sort_norm = sort.strip().lower()
+    if sort_norm:
+        sort_norm = _QBT_SORT_ALIASES.get(sort_norm, sort_norm)
+        if sort_norm not in _QBT_VALID_SORTS:
+            valid_sorts = ", ".join(_QBT_VALID_SORTS[:12])
+            return (
+                f"❌ Invalid sort '{sort}'. "
+                f"Valid fields include: {valid_sorts} "
+                "(aliases: addition_date→added_on, completion_date→completion_on)."
+            )
+
+    params: dict[str, str] = {"filter": flt}
+    cat = category.strip()
+    tg = tag.strip()
+    if cat:
+        params["category"] = cat
+    if tg:
+        params["tag"] = tg
+    if sort_norm:
+        params["sort"] = sort_norm
+    if reverse:
+        params["reverse"] = "true"
+
+    data = _qbt("/torrents/info", params=params)
     if isinstance(data, str):
         return data
+    if not isinstance(data, list):
+        return f"❌ Unexpected response from qBittorrent: expected list, got {type(data).__name__}."
+
+    total = len(data)
+    shown = data[:limit] if limit > 0 else data
     lines = []
-    for t in data:
+    for t in shown:
         progress = t.get("progress", 0) * 100
         state = t.get("state", "?")
         size_gb = t.get("size", 0) / 1e9
@@ -2698,28 +2810,52 @@ def qbt_list_torrents(filter: str = "all") -> str:
         if up > 0.01:
             speed += f" ↑{up:.1f} MB/s"
         h = t.get("hash", "?")
-        lines.append(f"• [{h}] {name} — {progress:.0f}% [{state}] {size_gb:.1f} GB{speed}")
-    return "\n".join(lines) or "No torrents."
+        t_cat = (t.get("category") or "").strip() or "uncategorized"
+        added = _fmt_ts(t.get("added_on"))
+        completed_str = _fmt_ts(t.get("completion_on"))
+        ts_part = f"added: {added}"
+        if completed_str != "N/A":
+            ts_part += f", completed: {completed_str}"
+        lines.append(f"• [{h}] [{t_cat}] {name} — {progress:.0f}% [{state}] {size_gb:.1f} GB{speed} ({ts_part})")
+
+    if not lines:
+        return "No torrents."
+    if limit > 0 and total > limit:
+        lines.append(
+            f"… showing {limit} of {total} torrents (pass limit=0 for all; use category/filter/sort to avoid oversized output)."
+        )
+    return "\n".join(lines)
 
 
 @mcp.tool()
 def qbt_torrent_details(torrent_hash: str) -> str:
-    """Get detailed info about a specific torrent by its hash.
+    """Get detailed info about a specific torrent by its hash, including category and UTC timestamps.
 
     Args:
         torrent_hash: The info hash of the torrent.
     """
-    props = _qbt("/torrents/properties", params={"hash": torrent_hash})
+    h = torrent_hash.strip()
+    if not h:
+        return "❌ No torrent hash given."
+    props = _qbt("/torrents/properties", params={"hash": h})
     if isinstance(props, str):
         return props
+    category = props.get("category")
+    if not category:
+        info = _qbt("/torrents/info", params={"hashes": h})
+        if isinstance(info, list) and info and isinstance(info[0], dict):
+            category = info[0].get("category")
+    category = (category.strip() if isinstance(category, str) else "") or "N/A"
     lines = [
+        f"Category: {category}",
         f"Save path: {props.get('save_path', '?')}",
         f"Total size: {props.get('total_size', 0) / 1e9:.2f} GB",
         f"Downloaded: {props.get('total_downloaded', 0) / 1e9:.2f} GB",
         f"Uploaded: {props.get('total_uploaded', 0) / 1e9:.2f} GB",
         f"Ratio: {props.get('share_ratio', 0):.2f}",
         f"Seeds: {props.get('seeds', 0)} | Peers: {props.get('peers', 0)}",
-        f"Added on: {props.get('addition_date', '?')}",
+        f"Added on: {_fmt_ts(props.get('addition_date'))}",
+        f"Completed on: {_fmt_ts(props.get('completion_date'))}",
         f"Comment: {props.get('comment', 'N/A')}",
     ]
     return "\n".join(lines)

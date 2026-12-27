@@ -429,8 +429,8 @@ when an enabled service is broken. Add `--json` for scripts. In Docker:
 
 | Tool | Description |
 |------|-------------|
-| `qbt_list_torrents` | List torrents with progress and speed |
-| `qbt_torrent_details` | Get detailed torrent info |
+| `qbt_list_torrents` | List torrents with progress, speed, category, and UTC timestamps (filter, category, tag, sort, reverse, limit) |
+| `qbt_torrent_details` | Get detailed torrent info including category and UTC timestamps |
 | `qbt_add` | Add anything — magnet, .torrent URL, local .torrent path, or base64 — and start it |
 | `qbt_add_magnet` | Add a magnet link (optional category / save path / paused) |
 | `qbt_add_torrent_file` | Add a .torrent from a local path, http(s) URL, or base64 content |
